@@ -1,0 +1,33 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+storage_state.json
+account*.txt
+api_keys*.txt
+*.pem
+*.key
+
+# Python & Virtual Environments
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+test-results/
+playwright-report/
+
+# Browser Automation & Cache
+user_data_dir/
+*.log
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
