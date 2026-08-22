@@ -1,5 +1,9 @@
 pytest==8.4.1
 playwright==1.55.0
 python-dotenv==1.1.1
-
-
+opencv-python>=4.10.0
+numpy>=1.26.0
+requests>=2.32.0
+pycryptodome>=3.21.0
+curl_cffi>=0.10.0
+ddddocr @ git+https://github.com/sml2h3/ddddocr.git@main#egg=ddddocr

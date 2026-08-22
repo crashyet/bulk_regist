@@ -2,11 +2,24 @@
 .env
 .env.*
 !.env.example
-storage_state.json
+storage_state*.json
 account*.txt
 api_keys*.txt
+akun*.txt
 *.pem
 *.key
+
+# Machine Learning Models
+*.pt
+*.pth
+*.onnx
+
+# Debug & Captcha Samples
+debug_captcha/
+debug_live/
+sample_captcha/
+*.png
+*.jpg
 
 # Python & Virtual Environments
 .venv/
@@ -31,3 +44,7 @@ user_data_dir/
 .vscode/
 .idea/
 .DS_Store
+
+save_icon_samples.py
+analyze_captcha_matching.py
+test_matching_methods.py

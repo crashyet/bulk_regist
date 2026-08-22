@@ -20,3 +20,11 @@ def test_yolo_solver_initialization():
         assert solver is not None
     except Exception:
         pytest.skip("Ultralytics atau weights YOLOv8 tidak tersedia")
+
+
+def test_geeked_solver_initialization():
+    from src.geeked import Geeked
+    solver = Geeked(captcha_id="54088bb07d2df3c46b79f80300b0abbe", risk_type="slide")
+    assert solver is not None
+    assert solver.captcha_id == "54088bb07d2df3c46b79f80300b0abbe"
+

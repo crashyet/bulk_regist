@@ -5,14 +5,14 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from src.email_provider import AutoTempMailProvider, EmailProvider, ManualEmailProvider
 
 DEFAULT_REGISTER_URL = "https://account.bitdeer.com/en/sign_up?service=https%3A%2F%2Fwww.bitdeer.ai%2Fauth"
 DEFAULT_EMAIL_SELECTORS = "input[type='email'], input[name*='email'], input[name*='username'], input[placeholder*='mail'], input[placeholder*='Email'], input[placeholder*='email'], input[id*='email']"
 DEFAULT_PASSWORD_SELECTORS = "input[type='password']"
-DEFAULT_SEND_CODE_SELECTORS = "button:has-text('Send'), button:has-text('Get code'), button:has-text('Send Code'), button:has-text('Get Code'), div:has-text('Send')"
+DEFAULT_SEND_CODE_SELECTORS = "button.form-button-green, button:has-text('Send'), button:has-text('Get code'), button:has-text('Send Code'), button:has-text('Get Code'), div:has-text('Send')"
 DEFAULT_OTP_SELECTORS = "input[placeholder*='code'], input[placeholder*='Code'], input[name*='code'], input[maxlength='6']"
 DEFAULT_REGISTER_SUBMIT_SELECTORS = "button[type='submit'], button:has-text('Create my account'), button:has-text('Sign up'), button:has-text('Register'), button:has-text('Sign Up')"
 
@@ -274,7 +274,6 @@ async def _register_async(config: RegisterConfig) -> str:
         """)
 
 
-
         try:
             print(f"[Register] Buka halaman register: {config.app_url}")
             await page.goto(config.app_url, wait_until="domcontentloaded", timeout=config.timeout_ms)
@@ -287,8 +286,13 @@ async def _register_async(config: RegisterConfig) -> str:
             print("[Register] Mengeklik tombol Send Code...")
             await _click_first_visible(page, config.send_code_selector, "Send Code")
 
-            # 3. Penanganan CAPTCHA cerdas (Auto-detect penyelesaian slider)
-            if config.manual_verification:
+            # 3. Penanganan CAPTCHA otomatis via Pure CV (OpenCV + Playwright)
+            from src.captcha_solver import auto_solve_geetest
+            await asyncio.sleep(1)
+            captcha_solved = await auto_solve_geetest(page)
+            if captcha_solved:
+                print("[CAPTCHA] GeeTest v4 berhasil diselesaikan secara otomatis!")
+            elif config.manual_verification:
                 await _handle_captcha_verification(page)
 
             # 4. Ambil kode OTP dari email (timeout 120 detik)

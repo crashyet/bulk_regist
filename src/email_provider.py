@@ -118,55 +118,6 @@ class DropMailTempProvider(EmailProvider):
         raise TimeoutError(f"OTP tidak diterima dalam {timeout_seconds} detik di DropMail ({self._email})")
 
 
-class GuerrillaMailTempProvider(EmailProvider):
-    """Temporary email provider using Guerrilla Mail API."""
-
-    def __init__(self):
-        self._email: Optional[str] = None
-        self._sid_token: Optional[str] = None
-        self._init_email()
-
-    def _init_email(self) -> None:
-        url = "https://api.guerrillamail.com/ajax.php?f=get_email_address"
-        req = urllib.request.Request(url, headers=DEFAULT_HEADERS)
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            self._email = data.get("email_addr")
-            self._sid_token = data.get("sid_token")
-            if self._email and self._sid_token:
-                return
-        raise RuntimeError("GuerrillaMail tidak memberikan alamat email.")
-
-    def get_email_address(self) -> str:
-        if not self._email:
-            raise ValueError("Email GuerrillaMail belum terinisialisasi.")
-        return self._email
-
-    async def fetch_otp_code(self, timeout_seconds: int = 60) -> str:
-        print(f"\n[GuerrillaMail] Menunggu OTP di inbox: {self._email}...")
-        start_time = asyncio.get_event_loop().time()
-
-        while (asyncio.get_event_loop().time() - start_time) < timeout_seconds:
-            await asyncio.sleep(4)
-            try:
-                url = f"https://api.guerrillamail.com/ajax.php?f=check_email&sid_token={self._sid_token}&seq=0"
-                req = urllib.request.Request(url, headers=DEFAULT_HEADERS)
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    emails = data.get("list", [])
-                    for item in emails:
-                        subject = item.get("mail_subject", "")
-                        excerpt = item.get("mail_excerpt", "")
-                        otp = extract_otp_code(subject) or extract_otp_code(excerpt)
-                        if otp:
-                            print(f"[GuerrillaMail] Kode OTP ditemukan: {otp}")
-                            return otp
-            except Exception as e:
-                print(f"[GuerrillaMail] Polling warning: {e}")
-
-        raise TimeoutError(f"OTP tidak diterima dalam {timeout_seconds} detik di GuerrillaMail ({self._email})")
-
-
 class SecMailTempProvider(EmailProvider):
     """Temporary email provider using public 1secmail API."""
 
@@ -227,7 +178,9 @@ class SecMailTempProvider(EmailProvider):
 class MailTmTempProvider(EmailProvider):
     """Temporary email provider using Mail.tm API."""
 
-    def __init__(self):
+    def __init__(self, base_url: str = "https://api.mail.tm", provider_name: str = "Mail.tm"):
+        self.base_url = base_url
+        self.provider_name = provider_name
         self._email: Optional[str] = None
         self._token: Optional[str] = None
         self._password = str(uuid.uuid4())
@@ -236,12 +189,12 @@ class MailTmTempProvider(EmailProvider):
     def _init_email(self) -> None:
         try:
             # 1. Get available domain
-            domain_req = urllib.request.Request("https://api.mail.tm/domains", headers=DEFAULT_HEADERS)
+            domain_req = urllib.request.Request(f"{self.base_url}/domains", headers=DEFAULT_HEADERS)
             with urllib.request.urlopen(domain_req, timeout=10) as resp:
                 domains_data = json.loads(resp.read().decode("utf-8"))
                 members = domains_data.get("hydra:member", [])
                 if not members:
-                    raise RuntimeError("Tidak ada domain publik di Mail.tm")
+                    raise RuntimeError(f"Tidak ada domain publik di {self.provider_name}")
                 domain = members[0].get("domain")
 
             # 2. Create random account
@@ -250,7 +203,7 @@ class MailTmTempProvider(EmailProvider):
 
             acc_payload = json.dumps({"address": self._email, "password": self._password}).encode("utf-8")
             acc_req = urllib.request.Request(
-                "https://api.mail.tm/accounts",
+                f"{self.base_url}/accounts",
                 data=acc_payload,
                 headers={**DEFAULT_HEADERS, "Content-Type": "application/json"},
             )
@@ -259,7 +212,7 @@ class MailTmTempProvider(EmailProvider):
 
             # 3. Get JWT token
             token_req = urllib.request.Request(
-                "https://api.mail.tm/token",
+                f"{self.base_url}/token",
                 data=acc_payload,
                 headers={**DEFAULT_HEADERS, "Content-Type": "application/json"},
             )
@@ -269,31 +222,31 @@ class MailTmTempProvider(EmailProvider):
                 if self._token:
                     return
         except Exception as e:
-            raise RuntimeError(f"Mail.tm init gagal: {e}")
+            raise RuntimeError(f"{self.provider_name} init gagal: {e}")
 
-        raise RuntimeError("Gagal membuat akun di Mail.tm")
+        raise RuntimeError(f"Gagal membuat akun di {self.provider_name}")
 
     def get_email_address(self) -> str:
         if not self._email:
-            raise ValueError("Email Mail.tm belum terinisialisasi.")
+            raise ValueError(f"Email {self.provider_name} belum terinisialisasi.")
         return self._email
 
     async def fetch_otp_code(self, timeout_seconds: int = 120) -> str:
-        print(f"\n[Mail.tm] Menunggu OTP di inbox: {self._email}...")
+        print(f"\n[{self.provider_name}] Menunggu OTP di inbox: {self._email}...")
         start_time = asyncio.get_event_loop().time()
         headers = {**DEFAULT_HEADERS, "Authorization": f"Bearer {self._token}"}
 
         while (asyncio.get_event_loop().time() - start_time) < timeout_seconds:
             await asyncio.sleep(4)
             try:
-                msg_req = urllib.request.Request("https://api.mail.tm/messages", headers=headers)
+                msg_req = urllib.request.Request(f"{self.base_url}/messages", headers=headers)
                 with urllib.request.urlopen(msg_req, timeout=10) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                     messages = data.get("hydra:member", [])
 
                 for msg in messages:
                     msg_id = msg.get("id")
-                    detail_req = urllib.request.Request(f"https://api.mail.tm/messages/{msg_id}", headers=headers)
+                    detail_req = urllib.request.Request(f"{self.base_url}/messages/{msg_id}", headers=headers)
                     with urllib.request.urlopen(detail_req, timeout=10) as detail_resp:
                         detail = json.loads(detail_resp.read().decode("utf-8"))
 
@@ -304,12 +257,19 @@ class MailTmTempProvider(EmailProvider):
 
                     otp = extract_otp_code(subject) or extract_otp_code(body)
                     if otp:
-                        print(f"[Mail.tm] Kode OTP ditemukan: {otp}")
+                        print(f"[{self.provider_name}] Kode OTP ditemukan: {otp}")
                         return otp
             except Exception as e:
-                print(f"[Mail.tm] Polling warning: {e}")
+                print(f"[{self.provider_name}] Polling warning: {e}")
 
-        raise TimeoutError(f"OTP tidak diterima dalam {timeout_seconds} detik di Mail.tm ({self._email})")
+        raise TimeoutError(f"OTP tidak diterima dalam {timeout_seconds} detik di {self.provider_name} ({self._email})")
+
+
+class MailGwTempProvider(MailTmTempProvider):
+    """Temporary email provider using Mail.gw API (separate fresh domains)."""
+
+    def __init__(self):
+        super().__init__(base_url="https://api.mail.gw", provider_name="Mail.gw")
 
 
 class AutoTempMailProvider(EmailProvider):
@@ -321,14 +281,14 @@ class AutoTempMailProvider(EmailProvider):
 
     def _init_best_provider(self) -> None:
         providers = [
-            ("Mail.tm", MailTmTempProvider),
+            ("Mail.tm", lambda: MailTmTempProvider(base_url="https://api.mail.tm", provider_name="Mail.tm")),
+            ("Mail.gw", MailGwTempProvider),
             ("DropMail", DropMailTempProvider),
-            ("GuerrillaMail", GuerrillaMailTempProvider),
             ("1secmail", SecMailTempProvider),
         ]
-        for name, provider_cls in providers:
+        for name, provider_fn in providers:
             try:
-                provider = provider_cls()
+                provider = provider_fn()
                 self._active_provider = provider
                 print(f"[TempMail] Berhasil terhubung ke provider: {name} ({provider.get_email_address()})")
                 return
@@ -336,7 +296,6 @@ class AutoTempMailProvider(EmailProvider):
                 print(f"[TempMail Warning] Provider {name} gagal: {err}")
 
         print("[TempMail Warning] Semua API temp-mail publik gagal/terblokir. Mengalihkan ke mode manual.")
-
 
     def get_email_address(self) -> str:
         if self._active_provider:
