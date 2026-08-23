@@ -18,8 +18,10 @@ async def run_single_registration(index: int, total: int) -> bool:
     config = load_register_config()
     storage_state_path = f"storage_state_{index}.json"
     
-    # Custom config for this loop iteration
-    iter_config = load_register_config()
+    from dataclasses import replace
+    # Custom config for this loop iteration (non-blocking in bulk mode)
+    base_cfg = load_register_config()
+    iter_config = replace(base_cfg, manual_verification=False)
     
     try:
         # 1. Run Registration & OTP

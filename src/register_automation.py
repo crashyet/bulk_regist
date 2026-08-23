@@ -294,6 +294,8 @@ async def _register_async(config: RegisterConfig) -> str:
                 print("[CAPTCHA] GeeTest v4 berhasil diselesaikan secara otomatis!")
             elif config.manual_verification:
                 await _handle_captcha_verification(page)
+            else:
+                raise RuntimeError("CAPTCHA tidak berhasil diselesaikan secara otomatis dalam 4 attempt")
 
             # 4. Ambil kode OTP dari email (timeout 120 detik)
             otp_code = await provider.fetch_otp_code(timeout_seconds=120)

@@ -71,12 +71,11 @@ async def solve_geetest_cv_playwright(page, timeout_seconds: int = 30) -> bool:
     bg_loc = page.locator("div[class*='geetest_bg'], div[class*='geetest_item_wrap'], .geetest_bg").first
     hdr_loc = page.locator("div[class*='geetest_ques_tips'], .geetest_ques_tips").first
     sub_loc = page.locator("div[class*='geetest_commit'], div[class*='geetest_submit'], button[class*='geetest_commit'], button:has-text('OK'), .geetest_commit").first
+    ref_loc = page.locator("div[class*='geetest_refresh'], a[class*='geetest_refresh'], .geetest_refresh").first
 
-    max_attempts = 5
+    max_attempts = 4
     for attempt in range(1, max_attempts + 1):
         if attempt > 1:
-            # Click refresh button on GeeTest modal to get a fresh captcha challenge
-            ref_loc = page.locator("div[class*='geetest_refresh'], a[class*='geetest_refresh'], .geetest_refresh").first
             try:
                 if await ref_loc.count() and await ref_loc.is_visible():
                     await ref_loc.click()
@@ -104,6 +103,44 @@ async def solve_geetest_cv_playwright(page, timeout_seconds: int = 30) -> bool:
         if im_bg is None:
             continue
 
+        # Wait for the captcha image to fully load: half-loaded backgrounds
+        # produce garbage badge boxes (badges mid-animation). Require box-size
+        # consensus across two consecutive captures before proceeding.
+        def _box_stability(img):
+            bs = detect_badge_boxes(img)
+            if len(bs) < 4:
+                return False, []
+            sides = [((b[2]-b[0])+(b[3]-b[1]))/2.0 for b in bs]
+            med = float(np.median(sides))
+            ok = sum(1 for s in sides if abs(s-med) <= 0.25*med) >= 3
+            return ok, bs
+
+        stable, _ = _box_stability(im_bg)
+        if not stable:
+            for _retry in range(4):
+                await asyncio.sleep(0.6)
+                bg_bytes2 = await bg_loc.screenshot()
+                im_bg = cv2.imdecode(np.frombuffer(bg_bytes2, dtype=np.uint8), cv2.IMREAD_COLOR)
+                if im_bg is None:
+                    continue
+                stable, _ = _box_stability(im_bg)
+                if stable:
+                    break
+            if not stable:
+                print(f"[GeeTest CV Solver] Attempt {attempt}: Captcha image never stabilized. Retrying...")
+                continue
+
+        # Persist the raw background for post-mortem debugging
+        try:
+            import os, time as _t
+            if os.path.isdir("debug_live"):
+                _ts_dbg = str(int(_t.time()))
+                with open(os.path.join("debug_live", f"{_ts_dbg}_bg.png"), "wb") as fh:
+                    fh.write(bg_bytes)
+                print(f"[GeeTest CV Solver] bg size captured: {im_bg.shape[1]}x{im_bg.shape[0]}")
+        except Exception:
+            pass
+
         ss_h, ss_w, _ = im_bg.shape
         scale_x = bg_box["width"] / ss_w
         scale_y = bg_box["height"] / ss_h
@@ -119,20 +156,38 @@ async def solve_geetest_cv_playwright(page, timeout_seconds: int = 30) -> bool:
 
         # 2. Extract prompt icons from header DOM elements
         q_matrices = []
+        q_grays = []
         try:
             ques_imgs = await page.locator("div[class*='geetest_ques_tips'] img").all()
             if ques_imgs:
                 for img_el in ques_imgs:
-                    src = await img_el.get_attribute("src")
-                    if src:
-                        q_bytes = await asyncio.to_thread(
-                            lambda s=src: requests.get(s, timeout=5).content
-                        )
-                        q_im = cv2.imdecode(np.frombuffer(q_bytes, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
-                        if q_im is not None:
-                            q_matrices.append(extract_prompt_drawing(q_im))
+                    # Screenshot the RENDERED element instead of downloading its
+                    # src: GeeTest image URLs return broken/all-black placeholders
+                    # when fetched without proper session context.
+                    try:
+                        q_bytes = await img_el.screenshot(omit_background=True)
+                    except Exception as e:
+                        logger.debug(f"[GeeTest CV Solver] prompt img screenshot failed: {e}")
+                        continue
+                    q_im = cv2.imdecode(np.frombuffer(q_bytes, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+                    if q_im is None:
+                        continue
+                    # Validate: an all-black / all-white capture is garbage
+                    gray_chk = cv2.cvtColor(q_im[:, :, :3], cv2.COLOR_BGR2GRAY) if q_im.ndim == 3 else q_im
+                    if float(gray_chk.std()) < 5:
+                        print(f"[GeeTest CV Solver] Skipping degenerate prompt capture (std={gray_chk.std():.1f})")
+                        continue
+                    m = extract_prompt_drawing(q_im)
+                    if np.mean(m > 0) < 0.02:
+                        continue
+                    q_matrices.append(m)
+                    qg = cv2.cvtColor(q_im[:, :, :3], cv2.COLOR_BGR2GRAY) if len(q_im.shape) == 3 and q_im.shape[2] >= 3 else q_im
+                    q_grays.append(qg)
                 if q_matrices:
-                    print(f"[GeeTest CV Solver] Loaded {len(q_matrices)} prompt icons, detected {len(body_boxes)} badges.")
+                    print(f"[GeeTest CV Solver] Loaded {len(q_matrices)} valid prompt icons, detected {len(body_boxes)} badges.")
+                    if len(q_matrices) < len(body_boxes):
+                        # Some captures were degenerate; fall back to header slice
+                        print("[GeeTest CV Solver] Prompt count < badge count, trying header fallback...")
         except Exception as e:
             logger.debug(f"[GeeTest CV Solver] DOM prompt image extraction error: {e}")
 
@@ -154,14 +209,38 @@ async def solve_geetest_cv_playwright(page, timeout_seconds: int = 30) -> bool:
             await asyncio.sleep(1)
             continue
 
-        # 3. Extract target badge masks
+        # 3. Extract target badge masks (+ grayscale crops for template matching)
         body_matrices = []
+        b_grays = []
         for (x1, y1, x2, y2) in body_boxes:
             crop = im_bg[y1:y2, x1:x2]
             body_matrices.append(extract_badge_drawing(crop))
+            b_grays.append(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY))
 
-        # 4. Match prompts to badges
-        matched_indices = match_prompts_to_badges(q_matrices, body_matrices)
+        # 4. Match prompts to badges (returns assignment + confidence margin)
+        matched_indices, min_margin = match_prompts_to_badges(
+            q_matrices, body_matrices,
+            q_grays=q_grays if len(q_grays) == len(q_matrices) else None,
+            b_grays=b_grays,
+        )
+
+        print(f"[GeeTest CV Solver] Attempt {attempt}: confidence margin = {min_margin:.3f}")
+
+        # Guard: prefer high-confidence submissions; refresh on ambiguity,
+        # BUT never deadlock — always allow a best-guess click on the last
+        # attempts so the solver actually takes action instead of looping
+        # forever between detect -> refresh.
+        CONFIDENT_MARGIN = 0.005
+        AMBIGUITY_REFRESH_BUDGET = 2   # max refreshes caused by low confidence
+        low_confidence = min_margin < CONFIDENT_MARGIN
+        if low_confidence and attempt <= AMBIGUITY_REFRESH_BUDGET:
+            print(f"[GeeTest CV Solver] Attempt {attempt}: Ambiguous matching (margin {min_margin:.3f}). Refreshing captcha...")
+            if await ref_loc.count() and await ref_loc.is_visible():
+                await ref_loc.click()
+            await asyncio.sleep(1.0)
+            continue
+        elif low_confidence:
+            print(f"[GeeTest CV Solver] Attempt {attempt}: Still ambiguous after refresh budget — submitting BEST-GUESS assignment (margin {min_margin:.3f})...")
 
         # Guard: matched_indices must have same count as q_matrices
         if len(matched_indices) < len(q_matrices):
@@ -171,30 +250,35 @@ async def solve_geetest_cv_playwright(page, timeout_seconds: int = 30) -> bool:
 
         ordered_boxes = [body_boxes[i] for i in matched_indices[:len(q_matrices)]]
 
-        # 5. Execute Mouse Clicks in Exact Prompt Order
+        # 5. Execute Clicks in Exact Prompt Order Directly on CAPTCHA Background
         print(f"[GeeTest CV Solver] Attempt {attempt}: Clicking {len(ordered_boxes)} target icons in prompt order...")
         for idx, (x1, y1, x2, y2) in enumerate(ordered_boxes, 1):
             cx = (x1 + x2) / 2
             cy = (y1 + y2) / 2
 
-            jitter_x = random.uniform(-1.5, 1.5)
-            jitter_y = random.uniform(-1.5, 1.5)
+            jitter_x = random.uniform(-1.0, 1.0)
+            jitter_y = random.uniform(-1.0, 1.0)
 
-            click_x = bg_box["x"] + (cx + jitter_x) * scale_x
-            click_y = bg_box["y"] + (cy + jitter_y) * scale_y
+            rel_x = (cx + jitter_x) * scale_x
+            rel_y = (cy + jitter_y) * scale_y
 
-            await page.mouse.click(click_x, click_y)
-            print(f"   -> Click icon #{idx} at ({click_x:.1f}, {click_y:.1f})")
-            await asyncio.sleep(0.4)
+            abs_x = bg_box["x"] + rel_x
+            abs_y = bg_box["y"] + rel_y
+
+            # Click absolute coordinates on page for reliable canvas event firing
+            await page.mouse.click(abs_x, abs_y)
+
+            print(f"   -> Click icon #{idx} at ({abs_x:.1f}, {abs_y:.1f}) [rel: {rel_x:.1f}, {rel_y:.1f}]")
+            await asyncio.sleep(0.15)
 
         # 6. Click Submit & Verify
         if await sub_loc.count() and await sub_loc.is_visible():
             await sub_loc.click()
             print("[GeeTest CV Solver] Clicked submit. Verifying...")
-            await asyncio.sleep(2.5)
+            await asyncio.sleep(1.8)
         else:
             print("[GeeTest CV Solver] Submit auto-triggered. Verifying...")
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(1.5)
 
         # --- STRICT SUCCESS VERIFICATION ---
         # Check 1: Is the GeeTest background element gone?
